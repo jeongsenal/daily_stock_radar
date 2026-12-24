@@ -116,6 +116,45 @@ STOCK_INFO_MAP = {
     "MSTR": ("—", "비트코인재무/SW", "MicroStrategy Incorporated")
 }
 
+def get_accurate_price_and_change(t, hist):
+    """공식 전일 정규장 종가(previous_close) 기준으로 현재가와 일간 등락률(%)을 정확하게 계산"""
+    cur_p = None
+    prev_p = None
+
+    # 1순위: yfinance fast_info (가장 빠르고 공식 전일 종가 반환)
+    try:
+        fi = t.fast_info
+        lp = fi.get("last_price")
+        pc = fi.get("previous_close")
+        if lp is not None and pc is not None and not pd.isna(lp) and not pd.isna(pc) and float(pc) > 0:
+            cur_p = float(lp)
+            prev_p = float(pc)
+    except Exception:
+        pass
+
+    # 2순위: yfinance info의 regularMarketPrice / regularMarketPreviousClose
+    if cur_p is None or prev_p is None:
+        try:
+            info = t.info
+            lp = info.get("regularMarketPrice") or info.get("currentPrice")
+            pc = info.get("regularMarketPreviousClose") or info.get("previousClose")
+            if lp is not None and pc is not None and float(pc) > 0:
+                cur_p = float(lp)
+                prev_p = float(pc)
+        except Exception:
+            pass
+
+    # 3순위(폴백): hist의 중복 날짜 제거 후 마지막 2개 종가 사용
+    if cur_p is None or prev_p is None:
+        clean_hist = hist.copy()
+        if not clean_hist.empty:
+            clean_hist = clean_hist[~clean_hist.index.duplicated(keep='last')]
+        cur_p = float(clean_hist['Close'].iloc[-1])
+        prev_p = float(clean_hist['Close'].iloc[-2]) if len(clean_hist) >= 2 else cur_p
+
+    d_chg = ((cur_p - prev_p) / prev_p) * 100.0 if prev_p and prev_p > 0 else 0.0
+    return cur_p, prev_p, d_chg
+
 def translate_to_ko_robust(text):
     try:
         encoded = urllib.parse.quote(text)
@@ -185,14 +224,12 @@ def get_us_market_popular_news():
 
     return news_items[:5]
 
-# 💡 [핵심 연동] 어닝 위스퍼스형 주간 실적 캘린더 엔진
 def get_weekly_calendar(earnings_map_by_dow=None):
     today = datetime.now()
     start_monday = today - timedelta(days=today.weekday())
     
     first_day_of_month = today.replace(day=1)
     week_of_month = (today.day + first_day_of_month.weekday()) // 7 + 1
-    month = today.month
 
     if week_of_month == 1:
         schedules = [
@@ -232,7 +269,6 @@ def get_weekly_calendar(earnings_map_by_dow=None):
         d = start_monday + timedelta(days=idx)
         d_str = d.strftime("%m/%d")
         
-        # 이번 주 보유/관심 종목 실적 발표 일정이 있으면 우선 표기
         earnings_text = earnings
         if earnings_map_by_dow and idx in earnings_map_by_dow and earnings_map_by_dow[idx]:
             tracked_tickers_str = ", ".join(earnings_map_by_dow[idx])
@@ -398,13 +434,11 @@ def fetch_sector_etfs():
             if len(hist) < 2:
                 continue
 
-            cur_p = float(hist['Close'].iloc[-1])
-            prev_p = float(hist['Close'].iloc[-2])
+            cur_p, prev_p, d_chg = get_accurate_price_and_change(t, hist)
             w1_p = float(hist['Close'].iloc[-5]) if len(hist) >= 5 else float(hist['Close'].iloc[0])
             m1_p = float(hist['Close'].iloc[-21]) if len(hist) >= 21 else float(hist['Close'].iloc[0])
             y1_p = float(hist['Close'].iloc[0])
 
-            d_chg = ((cur_p - prev_p) / prev_p) * 100 if prev_p else 0.0
             w_chg = ((cur_p - w1_p) / w1_p) * 100 if w1_p else 0.0
             m_chg = ((cur_p - m1_p) / m1_p) * 100 if m1_p else 0.0
             y_chg = ((cur_p - y1_p) / y1_p) * 100 if y1_p else 0.0
@@ -412,6 +446,7 @@ def fetch_sector_etfs():
             high_52w = t.info.get("fiftyTwoWeekHigh")
             if not high_52w or pd.isna(high_52w):
                 high_52w = float(hist['High'].max())
+            high_52w = max(high_52w, cur_p)
             low_52w = t.info.get("fiftyTwoWeekLow")
             if not low_52w or pd.isna(low_52w):
                 low_52w = float(hist['Low'].min())
@@ -452,18 +487,17 @@ def fetch_stock_data_list(ticker_list, today_start_monday=None):
             if len(hist) < 2:
                 continue
 
-            cur_p = float(hist['Close'].iloc[-1])
-            prev_p = float(hist['Close'].iloc[-2])
+            cur_p, prev_p, d_chg = get_accurate_price_and_change(t, hist)
             w1_p = float(hist['Close'].iloc[-5]) if len(hist) >= 5 else float(hist['Close'].iloc[0])
             m1_p = float(hist['Close'].iloc[-21]) if len(hist) >= 21 else float(hist['Close'].iloc[0])
 
-            d_chg = ((cur_p - prev_p) / prev_p) * 100 if prev_p else 0.0
             w_chg = ((cur_p - w1_p) / w1_p) * 100 if w1_p else 0.0
             m_chg = ((cur_p - m1_p) / m1_p) * 100 if m1_p else 0.0
 
             high_52w = t.info.get("fiftyTwoWeekHigh")
             if not high_52w or pd.isna(high_52w):
                 high_52w = float(hist['High'].max())
+            high_52w = max(high_52w, cur_p)
             low_52w = t.info.get("fiftyTwoWeekLow")
             if not low_52w or pd.isna(low_52w):
                 low_52w = float(hist['Low'].min())
@@ -492,7 +526,6 @@ def fetch_stock_data_list(ticker_list, today_start_monday=None):
             sec_pe, sector_name, full_name = STOCK_INFO_MAP.get(ticker, ("22.0x", "일반", ticker))
             display_name = full_name.split()[0] if "(" in full_name else ticker
 
-            # 💡 [어닝 위스퍼스 연동] 이번 주 실적 발표 여부 체크
             if today_start_monday:
                 try:
                     cal = t.calendar
@@ -1107,7 +1140,6 @@ def run_radar():
     update_time_str = now_kst.strftime("%Y-%m-%d %H:%M")
 
     is_morning_report_time = (now_kst.hour == 7)
-    # 💡 토요일 아침 07:00 KST = 미 증시 금요일 장 마감 결산 시점 (weekday 5 == Saturday)
     is_weekly_closing_time = is_morning_report_time and (now_kst.weekday() == 5)
 
     today_start_monday = now_kst - timedelta(days=now_kst.weekday())
@@ -1129,7 +1161,7 @@ def run_radar():
 
     s50_val, s200_val, breadth_status = get_sp500_market_breadth()
 
-    # 1. 지수 수집
+    # 1. 지수 수집 (fast_info 공식 전일 종가 기준 + 코스피/코스닥은 네이버 API)
     index_cards = []
     index_changes = {}
     index_weekly_changes = {}
@@ -1142,12 +1174,7 @@ def run_radar():
             if len(hist) < 2:
                 continue
 
-            cur_p = float(hist['Close'].iloc[-1])
-            prev_p = float(hist['Close'].iloc[-2])
-            w1_p = float(hist['Close'].iloc[-5]) if len(hist) >= 5 else float(hist['Close'].iloc[0])
-            m1_p = float(hist['Close'].iloc[-21]) if len(hist) >= 21 else float(hist['Close'].iloc[0])
-
-            d_chg = ((cur_p - prev_p) / prev_p) * 100 if prev_p else 0.0
+            cur_p, prev_p, d_chg = get_accurate_price_and_change(t, hist)
 
             if sym == "^KS11":
                 naver_p, naver_chg = fetch_naver_index_data("KOSPI")
@@ -1160,6 +1187,8 @@ def run_radar():
                     cur_p = naver_p
                     d_chg = naver_chg
 
+            w1_p = float(hist['Close'].iloc[-5]) if len(hist) >= 5 else float(hist['Close'].iloc[0])
+            m1_p = float(hist['Close'].iloc[-21]) if len(hist) >= 21 else float(hist['Close'].iloc[0])
             w_chg = ((cur_p - w1_p) / w1_p) * 100 if w1_p else 0.0
             m_chg = ((cur_p - m1_p) / m1_p) * 100 if m1_p else 0.0
             index_changes[sym] = d_chg
@@ -1202,9 +1231,7 @@ def run_radar():
             hist = t.history(period="5d").dropna(subset=['Close'])
             if len(hist) < 2:
                 continue
-            cur_p = float(hist['Close'].iloc[-1])
-            prev_p = float(hist['Close'].iloc[-2])
-            d_chg = ((cur_p - prev_p) / prev_p) * 100 if prev_p else 0.0
+            cur_p, prev_p, d_chg = get_accurate_price_and_change(t, hist)
 
             if sym == "^TNX":
                 cur_str = f"{cur_p:.3f}%"
@@ -1247,11 +1274,10 @@ def run_radar():
             f"• <b>약세 섹터:</b> {', '.join(bot3)}"
         ]
 
-    # 6. 종목 수집 및 💡 어닝 캘린더 요일별 일정 매핑
+    # 6. 종목 수집 및 어닝 캘린더 요일별 일정 매핑
     my_stocks, my_stock_cards, my_high_vol, my_earnings_map = fetch_stock_data_list(MY_TICKERS, today_start_monday)
     watch_stocks, watch_stock_cards, watch_high_vol, watch_earnings_map = fetch_stock_data_list(WATCH_TICKERS, today_start_monday)
     
-    # 내 종목과 관심 종목의 실적 일정 통합
     combined_earnings_map = {}
     for idx in range(5):
         items = list(set(my_earnings_map.get(idx, []) + watch_earnings_map.get(idx, [])))
@@ -1286,7 +1312,7 @@ def run_radar():
                        macro_data, crypto_data, us_popular_news, weekly_cal, index_data_list, 
                        sector_etfs, my_stocks, watch_stocks, total_high_vol)
 
-    # 💡 [핵심] 금요일 장 마감 주간 결산 리포트 (매주 토요일 07:00 KST 정기 발송)
+    # 금요일 장 마감 주간 결산 리포트 (매주 토요일 07:00 KST 정기 발송)
     if is_weekly_closing_time:
         all_tracked_stocks = my_stocks + watch_stocks
         sorted_by_weekly = sorted(all_tracked_stocks, key=lambda x: x.get('w_chg', 0.0), reverse=True)
@@ -1294,10 +1320,8 @@ def run_radar():
         top3_w = sorted_by_weekly[:3]
         bot3_w = sorted_by_weekly[-3:]
 
-        # 52주 신고가 대비 -5% 이내 근접 종목
         near_ath = [s for s in all_tracked_stocks if s.get('mdd', -100.0) >= -5.0]
 
-        # 11대 섹터 주간 랭킹
         sorted_sec_w = sorted(sector_etfs, key=lambda x: x.get('w_chg', 0.0), reverse=True) if sector_etfs else []
         sec_top2 = [f"{s['sym']}({s['w_chg']:+.1f}%)" for s in sorted_sec_w[:2]] if sorted_sec_w else []
         sec_bot2 = [f"{s['sym']}({s['w_chg']:+.1f}%)" for s in sorted_sec_w[-2:]] if sorted_sec_w else []
@@ -1330,7 +1354,7 @@ def run_radar():
 
         send_message("\n".join(weekly_report))
 
-    # 아침 07:00 KST 정기 모닝 브리핑 발송 (평일 및 토요일 공통 Part 1/2/3)
+    # 아침 07:00 KST 정기 모닝 브리핑 발송
     if is_morning_report_time:
         part1 = [
             "<b>📡 GLOBAL 증시 & 자산 투자 레이더 (Part 1/3)</b>",
