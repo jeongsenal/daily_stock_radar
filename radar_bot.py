@@ -152,6 +152,22 @@ def get_accurate_price_and_change(t, hist):
         cur_p = float(clean_hist['Close'].iloc[-1])
         prev_p = float(clean_hist['Close'].iloc[-2]) if len(clean_hist) >= 2 else cur_p
 
+    # fast_info가 마감 후·휴장일에 ^VIX 같은 지수에서 last_price와
+    # previous_close를 같은 값으로 주는 경우가 있다. 그때는 hist의
+    # 마지막 두 종가로 교체해 등락률이 +0.00%로 고정되지 않게 한다.
+    if cur_p is not None and prev_p is not None and abs(cur_p - prev_p) < 1e-9:
+        try:
+            clean_hist = hist.copy()
+            if not clean_hist.empty:
+                clean_hist = clean_hist[~clean_hist.index.duplicated(keep='last')]
+            if len(clean_hist) >= 2:
+                hist_cur = float(clean_hist['Close'].iloc[-1])
+                hist_prev = float(clean_hist['Close'].iloc[-2])
+                if hist_prev > 0 and abs(hist_cur - hist_prev) > 1e-9:
+                    cur_p, prev_p = hist_cur, hist_prev
+        except Exception:
+            pass
+
     d_chg = ((cur_p - prev_p) / prev_p) * 100.0 if prev_p and prev_p > 0 else 0.0
     return cur_p, prev_p, d_chg
 
